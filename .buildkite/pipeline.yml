@@ -1,0 +1,31 @@
+# Buildkite pipeline - mirrors .github/workflows/ci.yml.
+# Buildkite expects this file at .buildkite/pipeline.yml and uploads it
+# automatically; each command block runs line-by-line and stops on failure.
+env:
+  # Fail fast on interleaved output; keep colors readable in the UI.
+  PYTHONUNBUFFERED: "1"
+
+steps:
+  - label: ":python: tests + coverage"
+    key: tests
+    commands:
+      # --frozen: test exactly what uv.lock pins, not whatever resolves today.
+      - uv sync --frozen
+      - uv run python -c "import gateway.main, router.main, memory.main, agent.main, model_manager.main, speech.main, image_gen.main, vision.main, llm_general.main, llm_coding.main, llm_reasoning.main"
+      - uv run pytest -q --cov --cov-report=term-missing
+
+  - label: ":ruff: lint + format"
+    key: lint
+    commands:
+      - uvx ruff check .
+      - uvx ruff format --check .
+
+  - label: ":docker: image build"
+    key: docker
+    commands:
+      - docker build -f infra/Dockerfile .
+    # Compose validation lives in GitHub Actions; the image build is the part
+    # that catches real breakage, so it runs here too when Docker is present.
+    soft_fail: true
+
+  - wait
