@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>SUPER AI STACK — Local MoE Console</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%238A2BE2'/%3E%3Cstop offset='.55' stop-color='%23D946EF'/%3E%3Cstop offset='1' stop-color='%2300E5FF'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M16 2 28 9v14L16 30 4 23V9z' fill='url(%23g)'/%3E%3Ctext x='16' y='21' font-family='Arial,sans-serif' font-size='13' font-weight='900' fill='%23fff' text-anchor='middle'%3ES%3C/text%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;700;900&family=Exo+2:wght@400;600;700&family=Rajdhani:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -32,6 +33,11 @@
    .grid would stay visible while the attribute is set. Re-assert it. */
 [hidden]{display:none!important}
 *{box-sizing:border-box}
+::selection{background:rgba(217,70,239,.4)}
+::-webkit-scrollbar{width:9px;height:9px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{background:rgba(138,43,226,.35);border-radius:99px}
+::-webkit-scrollbar-thumb:hover{background:rgba(217,70,239,.55)}
 html,body{margin:0;min-height:100vh}
 body{
   background:var(--bg); color:var(--ink);
@@ -197,13 +203,45 @@ button.act{background:var(--grad);border:0;border-radius:9px;color:#fff;font-fam
   font-weight:700;font-size:11px;letter-spacing:.14em;padding:9px 16px;cursor:pointer}
 button.act:hover{filter:brightness(1.14);box-shadow:0 0 18px rgba(217,70,239,.5)}
 button.act:disabled{opacity:.5;cursor:not-allowed;filter:none}
+button.act.stop{background:linear-gradient(90deg,#FF5C7A,#D946EF);animation:pulse 1.6s ease-in-out infinite}
+@keyframes pulse{50%{box-shadow:0 0 22px rgba(255,92,122,.55)}}
 .layer{border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-bottom:8px;
   background:var(--panel2)}
 .layer h4{margin:0 0 3px;font-size:11.5px;letter-spacing:.1em}
 .layer h4 em{font:700 11px ui-monospace,monospace;color:var(--magenta);font-style:normal;margin-right:8px}
 .layer p{margin:0;font-size:12px;color:var(--muted);line-height:1.5}
 .msg{padding:10px 12px;border-radius:10px;border:1px solid var(--line);white-space:pre-wrap;
-  position:relative;line-height:1.55;font-size:13.5px}
+  position:relative;line-height:1.55;font-size:13.5px;animation:msgin .28s cubic-bezier(.2,.7,.3,1)}
+@keyframes msgin{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@media(prefers-reduced-motion:reduce){.msg{animation:none}}
+.mmeta{display:flex;align-items:center;gap:6px;margin-bottom:4px;
+  font:600 9.5px ui-monospace,monospace;letter-spacing:.08em;color:#5f6f9c}
+.mmeta .grow{flex:1}
+.mmeta .copybtn{position:static;opacity:0;transition:opacity .15s}
+.msg:hover .mmeta .copybtn{opacity:1}
+.msg.u .mmeta{justify-content:flex-end}
+.mbody{white-space:pre-wrap}
+/* typing indicator: three dots pulsing while the stack thinks */
+.typing{display:inline-flex;gap:4px;align-items:center;padding:3px 0}
+.typing i{width:6px;height:6px;border-radius:50%;background:var(--cyan);opacity:.4;
+  animation:tdot 1.2s ease-in-out infinite}
+.typing i:nth-child(2){animation-delay:.2s;background:var(--magenta)}
+.typing i:nth-child(3){animation-delay:.4s}
+@keyframes tdot{0%,100%{opacity:.25;transform:translateY(0)}40%{opacity:1;transform:translateY(-3px)}}
+/* toasts: bottom-right, glass, auto-dismiss */
+.toast{position:fixed;bottom:18px;right:18px;z-index:60;padding:10px 16px;border-radius:11px;
+  background:linear-gradient(120deg,rgba(11,18,32,.96),rgba(26,35,50,.92));
+  border:1px solid var(--line2);box-shadow:0 12px 40px rgba(0,0,0,.5),0 0 18px rgba(0,229,255,.14);
+  font:600 12px 'Exo 2',sans-serif;letter-spacing:.06em;color:var(--ink);
+  animation:msgin .25s cubic-bezier(.2,.7,.3,1);transition:opacity .35s,transform .35s}
+.toast.ok{border-color:rgba(32,245,155,.5);color:#B6FFE2}
+.toast.err{border-color:var(--bad);color:#FFD7E0}
+.toast.out{opacity:0;transform:translateY(8px)}
+/* empty state for a fresh thread */
+.empty{display:grid;place-items:center;gap:6px;padding:34px 12px;text-align:center;color:var(--muted)}
+.empty .eico{font-size:26px;opacity:.6}
+.empty .etip{font-size:12.5px;line-height:1.6}
+.empty .etip b{color:var(--cyan);font-weight:600}
 .msg.u{background:linear-gradient(120deg,rgba(138,43,226,.30),rgba(217,70,239,.16));margin-left:12%}
 .msg.a{background:rgba(11,18,32,.8);border-left:3px solid var(--cyan)}
 .msg.err{background:rgba(255,92,122,.12);border-left:3px solid var(--bad);color:#FFD7E0}
@@ -412,13 +450,20 @@ button.act:disabled{opacity:.5;cursor:not-allowed;filter:none}
     </div>
     <div class="glass panel">
       <h3>Neural Console <span class="r" id="route" style="font-family:ui-monospace,monospace"></span></h3>
-      <div id="thread" style="display:grid;gap:8px;max-height:330px;overflow:auto" aria-live="polite"></div>
+      <div id="thread" style="display:grid;gap:8px;max-height:330px;overflow:auto" aria-live="polite">
+        <div class="empty" id="emptyhint">
+          <span class="eico">&#9670;</span>
+          <div class="etip"><b>Ask the stack</b> — chat, code, reasoning, vision, audio, image.<br>
+          Streaming answers route to the right expert automatically. Esc stops a stream.</div>
+        </div>
+      </div>
       <form id="chat" style="margin-top:10px">
-        <textarea id="msg" rows="3" placeholder="Ask the stack: chat, code, reasoning, vision, audio, image…" style="width:100%"></textarea>
+        <textarea id="msg" rows="3" placeholder="Ask the stack: chat, code, reasoning, vision, audio, image…  (Enter to send · Shift+Enter for a new line)" style="width:100%;resize:none"></textarea>
         <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;align-items:center">
           <label style="font-size:12px;color:var(--muted);display:flex;gap:5px;align-items:center"><input type="checkbox" id="mem" style="width:auto"> use memory</label>
           <input type="file" id="file" accept="image/*,audio/*" style="width:auto;max-width:170px">
           <input id="apikey" placeholder="x-api-key (if set)" style="min-width:140px">
+          <span id="charcount" class="mono" style="margin-left:auto;color:#5f6f9c;font-size:10px"></span>
           <button class="act" type="submit">SEND</button>
         </div>
       </form>
@@ -450,6 +495,7 @@ button.act:disabled{opacity:.5;cursor:not-allowed;filter:none}
       <div id="sess" class="dimtxt">Send a chat message to open a session trace.</div>
       <div style="display:flex;gap:8px;margin-top:10px">
         <button class="act" id="newsession" type="button">NEW SESSION</button>
+        <button class="act" id="exportsession" type="button" style="background:linear-gradient(90deg,var(--hyper),var(--cyan))">EXPORT .MD</button>
       </div>
       <h3 style="margin-top:12px">Recent Sessions</h3>
       <div id="sesslist" class="dimtxt">loading…</div>
@@ -758,15 +804,31 @@ function md(t){const out=[];String(t).split('```').forEach((b,i)=>{
   if(i%2)out.push('<div class="codewrap"><button class="copybtn" type="button">COPY</button><pre class="code">'+esc(b.replace(/^[a-zA-Z0-9_+.-]*\n/,''))+'</pre></div>');
   else out.push(blocks(b));
 });return out.join('')}
-const say=(t,c)=>{const d=document.createElement('div');d.className='msg '+(c==='u'?'u':c==='e'?'err':'a');if(c==='a'&&t)d.innerHTML=md(t);else d.textContent=t;thread.append(d);d.scrollIntoView({block:'nearest',behavior:'smooth'});return d};
-const paint=(el,t,live)=>{el.innerHTML=md(t)+(live?'<span class="cursor"></span>':'')};
+const nowTime=()=>new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
+const nearBottom=()=>thread.scrollHeight-thread.scrollTop-thread.clientHeight<140;
+const toast=(text,kind)=>{const t=document.createElement('div');t.className='toast '+(kind||'');t.textContent=text;document.body.append(t);setTimeout(()=>t.classList.add('out'),2600);setTimeout(()=>t.remove(),3100)};
+const say=(t,c)=>{
+  const hint=document.getElementById('emptyhint');if(hint)hint.remove();
+  const d=document.createElement('div');d.className='msg '+(c==='u'?'u':c==='e'?'err':'a');
+  const meta=document.createElement('div');meta.className='mmeta';
+  meta.innerHTML='<span>'+nowTime()+'</span><span class="grow"></span>';
+  if(c!=='u'&&c!=='e'){const cp=document.createElement('button');cp.type='button';cp.className='copybtn msgcopy';cp.textContent='COPY';meta.append(cp)}
+  d.append(meta);
+  const body=document.createElement('div');body.className='mbody';
+  if(c==='a'&&t)body.innerHTML=md(t);else body.textContent=t;
+  d.append(body);
+  thread.append(d);d.scrollIntoView({block:'nearest',behavior:'smooth'});return d;
+};
+const paint=(el,t,live)=>{const b=el.querySelector('.mbody')||el;b.innerHTML=md(t)+(live?'<span class="cursor"></span>':'')};
+const typing=el=>{const b=el.querySelector('.mbody')||el;b.innerHTML='<span class="typing"><i></i><i></i><i></i></span>'};
+const markDuration=(el,t0)=>{const mm=el.querySelector('.mmeta');if(mm)mm.insertAdjacentHTML('beforeend','<span>· '+((Date.now()-t0)/1000).toFixed(1)+'s</span>')};
 function badge(el,text,live){let b=el.querySelector('.badge');if(!b){b=document.createElement('span');b.className='badge';el.prepend(b)}b.textContent=text;b.classList.toggle('live',!!live)}
 const note=t=>{log.innerHTML+='<br>'+new Date().toLocaleTimeString()+' '+t};
 async function sse(res,onFrame){const rd=res.body.getReader(),dc=new TextDecoder();let buf='';for(;;){const {value,done}=await rd.read();if(done)break;buf+=dc.decode(value,{stream:true});let cut;while((cut=buf.indexOf('\n\n'))>=0){const raw=buf.slice(0,cut);buf=buf.slice(cut+2);let ev='message';const data=[];raw.split('\n').forEach(line=>{if(line.startsWith('event:'))ev=line.slice(6).trim();else if(line.startsWith('data:'))data.push(line.slice(5).replace(/^ /,''))});if(data.length)onFrame(ev,data.join('\n'))}}}
 const read=f=>new Promise(r=>{if(!f)return r(null);const x=new FileReader();x.onload=()=>r({kind:f.type.startsWith('image/')?'image':'audio',content_type:f.type,uri:x.result});x.readAsDataURL(f)});
 const pill=s=>'<span class="pill '+(s==='ok'?'':'off')+'">'+esc(s)+'</span>';
 let currentView='dashboard';
-document.querySelectorAll('#tabs button').forEach(b=>b.onclick=()=>{document.querySelectorAll('#tabs button').forEach(x=>x.classList.remove('on'));b.classList.add('on');['dashboard','stack','models','memory','activity','concept'].forEach(v=>$('#view-'+v).hidden=v!==b.dataset.view);currentView=b.dataset.view;note('view='+b.dataset.view);
+document.querySelectorAll('#tabs button').forEach(b=>b.onclick=()=>{document.querySelectorAll('#tabs button').forEach(x=>x.classList.remove('on'));b.classList.add('on');['dashboard','stack','models','memory','activity','concept'].forEach(v=>$('#view-'+v).hidden=v!==b.dataset.view);currentView=b.dataset.view;localStorage.setItem('sas-view',b.dataset.view);note('view='+b.dataset.view);
   // A view is fetched when it becomes visible instead of polling it forever.
   if(currentView==='activity')act();
   if(currentView==='dashboard'||currentView==='stack'){stack();diag()}
@@ -1022,18 +1084,19 @@ async function act(){try{renderActivity(await api('/api/activity'))}catch(e){not
 </script>
 <script>
 let streaming=false,ctl=null;
-function setBusy(b,m){streaming=b;document.querySelector('#chat button').disabled=b;document.querySelector('#chat button').textContent=b?(m||'Streaming…'):'SEND'}
+function setBusy(b,m){streaming=b;const btn=document.querySelector('#chat button');btn.disabled=false;btn.classList.toggle('stop',b);btn.textContent=b?(m||'STOP'):'SEND'}
 $('#chat').addEventListener('submit',async e=>{
   e.preventDefault();
-  if(streaming)return;
+  if(streaming){if(ctl)ctl.abort();return}
   const inp=$('#msg'),file=$('#file').files[0],text=inp.value.trim();
   if(!text&&!file)return;
-  inp.value='';
+  inp.value='';fit();
   say(text||file.name,'u');
-  const a=say('routing…','a');
+  const a=say('','a');typing(a);
+  const t0=Date.now();
   const at=await read(file);
   ctl=new AbortController();
-  setBusy(true,'Routing…');
+  setBusy(true,'STOP');
   try{
     const body={message:text,session_id:session,attachments:at?[at]:[],metadata:{use_memory:$('#mem').checked}};
     if(at){
@@ -1041,8 +1104,10 @@ $('#chat').addEventListener('submit',async e=>{
       if(!res.ok)throw new Error('gateway '+res.status);
       const j=await res.json();
       paint(a,j.response,false);
+      markDuration(a,t0);
       badge(a,(j.expert||'?')+' · '+(j.model||'?'),false);
-      route.innerHTML='<span class="pill">'+esc(j.task_type||'chat')+'</span> '+esc(j.expert||'?')+' · '+esc(j.model||'?');
+      route.innerHTML='<span class="pill">'+esc(j.task_type||'chat')+'</span> '+esc(j.expert||'?')+' · '+esc(j.model||'?')+
+        (j.routing&&j.routing.confidence!=null?' · '+Math.round(j.routing.confidence*100)+'%':'');
       note('route='+j.task_type+' expert='+j.expert+' model='+j.model);
       (j.artifacts||[]).forEach(x=>{if(x.type==='image'&&x.data){const im=document.createElement('img');im.src='data:'+(x.mime_type||'image/png')+';base64,'+x.data;im.style.width='100%';im.style.marginTop='8px';a.append(im);const g=$('#gen');g.innerHTML='';g.append(im.cloneNode(true))}});
     }else{
@@ -1051,16 +1116,20 @@ $('#chat').addEventListener('submit',async e=>{
       let answer='';
       const stop=ev=>{if(ev.key==='Escape')ctl.abort()};
       document.addEventListener('keydown',stop);
-      route.textContent='streaming… (Esc stops)';
+      route.textContent='streaming… (Esc or STOP ends)';
       try{
         await sse(res,(ev,data)=>{
           if(data==='[DONE]')return;
           let j=null;try{j=JSON.parse(data)}catch(_){}
           if(!j)return;
-          if(ev==='meta'){badge(a,j.expert+' · '+j.model,true);route.innerHTML='<span class="pill">'+esc(j.task_type)+'</span> '+esc(j.expert)+' · '+esc(j.model)+' <span style="color:var(--muted)">('+esc(j.source)+')</span>';note('route='+j.task_type+' expert='+j.expert+' model='+j.model+' source='+j.source);return}
+          if(ev==='meta'){
+            const conf=j.confidence!=null?' · '+Math.round(j.confidence*100)+'%':'';
+            badge(a,j.expert+' · '+j.model,true);
+            route.innerHTML='<span class="pill">'+esc(j.task_type)+'</span> '+esc(j.expert)+' · '+esc(j.model)+conf+' <span style="color:var(--muted)">('+esc(j.source)+')</span>';
+            note('route='+j.task_type+' expert='+j.expert+' model='+j.model+' source='+j.source);return}
           if(ev==='error'){note('stream error: '+j.detail);route.innerHTML='<span class="pill off">fallback</span> '+esc(j.detail);return}
-          if(ev==='done'){badge(a,j.expert+' · '+j.model,false);note('stream done ('+j.chars+' chars)');return}
-          if(ev==='delta'){answer+=j.text;paint(a,answer,true);a.scrollIntoView({block:'nearest'})}
+          if(ev==='done'){badge(a,j.expert+' · '+j.model,false);markDuration(a,t0);note('stream done ('+j.chars+' chars)');return}
+          if(ev==='delta'){answer+=j.text;paint(a,answer,true);if(nearBottom())thread.scrollTop=thread.scrollHeight}
         });
       }catch(ab){note('stream stopped by user')}
       document.removeEventListener('keydown',stop);
@@ -1083,14 +1152,14 @@ $('#msg').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.prev
 $('#memadd').onclick=async()=>{
   const t=$('#memtext').value.trim();if(!t)return;
   $('#memout').textContent='storing…';
-  try{const j=await api('/api/memory/add',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({text:t})});$('#memout').textContent='stored ✓ '+(j.status||'');$('#memtext').value='';note('memory stored');diag()}
-  catch(e){$('#memout').textContent='store failed: '+e.message}
+  try{const j=await api('/api/memory/add',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({text:t})});$('#memout').textContent='stored ✓ '+(j.status||'');$('#memtext').value='';note('memory stored');toast('Stored in vector memory','ok');diag()}
+  catch(e){$('#memout').textContent='store failed: '+e.message;toast('Store failed: '+e.message,'err')}
 };
 $('#memsearch').onclick=async()=>{
   const q=$('#memq').value.trim();if(!q)return;
   $('#memhits').textContent='searching…';
-  try{const j=await api('/api/memory/search',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({query:q})});const rs=j.results||[];$('#memhits').innerHTML=rs.length?rs.map((r,i)=>'<div class="layer"><p><b style="color:#c9e8ff">#'+(i+1)+'</b> '+esc(String(r).slice(0,220))+'</p></div>').join(''):'<p>No matches.</p>';note('memory search: '+rs.length+' hits')}
-  catch(e){$('#memhits').textContent='search failed: '+e.message}
+  try{const j=await api('/api/memory/search',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({query:q})});const rs=j.results||[];$('#memhits').innerHTML=rs.length?rs.map((r,i)=>'<div class="layer"><p><b style="color:#c9e8ff">#'+(i+1)+'</b> '+esc(String(r).slice(0,220))+'</p></div>').join(''):'<p>No matches.</p>';note('memory search: '+rs.length+' hits');if(!rs.length)toast('No memory matches','err')}
+  catch(e){$('#memhits').textContent='search failed: '+e.message;toast('Search failed: '+e.message,'err')}
 };
 stack();diag();act();
 // Concept view: clicking a layer card or a slab selects that layer on both rails.
@@ -1113,6 +1182,11 @@ document.addEventListener('click',e=>{
   if(!btn)return;
   if(btn.dataset.resume){resumeSession(btn.dataset.resume);return}
   if(btn.dataset.del){deleteSession(btn.dataset.del);return}
+  if(btn.classList.contains('msgcopy')){
+    const body=btn.closest('.msg').querySelector('.mbody');
+    navigator.clipboard.writeText(body?body.innerText:'').then(()=>{btn.textContent='COPIED';setTimeout(()=>{btn.textContent='COPY'},1200)});
+    return;
+  }
   const pre=btn.parentElement.querySelector('pre');
   if(!pre)return;
   navigator.clipboard.writeText(pre.textContent).then(()=>{btn.textContent='COPIED';setTimeout(()=>{btn.textContent='COPY'},1200)}).catch(()=>{btn.textContent='BLOCKED'});
@@ -1147,21 +1221,46 @@ async function resumeSession(id){
       else say(m,'a');
     });
   }catch(e){note('history load failed: '+e.message)}
+  toast('Resumed session '+id.slice(0,8),'ok');
   loadSessions();
 }
 async function deleteSession(id){
-  try{await api('/sessions/'+id,{method:'DELETE'});note('deleted session '+id.slice(0,8))}
-  catch(e){note('delete failed: '+e.message)}
+  try{await api('/sessions/'+id,{method:'DELETE'});note('deleted session '+id.slice(0,8));toast('Session '+id.slice(0,8)+' deleted','ok')}
+  catch(e){note('delete failed: '+e.message);toast('Delete failed','err')}
   if(id===session){session=crypto.randomUUID();localStorage.setItem('sas-session',session);thread.innerHTML='';say('Session cleared.','a')}
   loadSessions();
+}
+async function exportSession(){
+  try{
+    const r=await fetch('/sessions/'+session+'/export',{headers:key()?{'x-api-key':key()}:{}});
+    if(!r.ok)throw new Error(r.status===404?'nothing to export yet':'gateway '+r.status);
+    const blob=await r.blob();
+    const url=URL.createObjectURL(blob);
+    const a=document.createElement('a');a.href=url;a.download='sas-session-'+session.slice(0,8)+'.md';a.click();
+    URL.revokeObjectURL(url);
+    note('session exported');toast('Session exported as markdown','ok');
+  }catch(e){note('export failed: '+e.message);toast('Export failed: '+e.message,'err')}
 }
 $('#newsession').onclick=()=>{
   session=crypto.randomUUID();localStorage.setItem('sas-session',session);
   thread.innerHTML='';
   say('New session '+session.slice(0,8)+' started.','a');
   const sid=$('#sessid');if(sid)sid.textContent=session.slice(0,8);
-  loadSessions();note('new session '+session.slice(0,8));
+  loadSessions();note('new session '+session.slice(0,8));toast('New session started','ok');
 };
+$('#exportsession').onclick=exportSession;
+// Composer: auto-grow with the content, plus a live character count.
+const msgEl=$('#msg'),charcount=$('#charcount');
+function fit(){msgEl.style.height='auto';msgEl.style.height=Math.min(msgEl.scrollHeight,180)+'px';charcount.textContent=msgEl.value.length?msgEl.value.length+' chars':''}
+msgEl.addEventListener('input',fit);
+// Ctrl+K / Cmd+K jumps to the composer from any view.
+document.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();msgEl.focus()}});
+// Reopen the last active view across reloads.
+const savedView=localStorage.getItem('sas-view');
+if(savedView&&savedView!=='dashboard'){
+  const savedBtn=document.querySelector('#tabs button[data-view="'+savedView+'"]');
+  if(savedBtn)savedBtn.click();
+}
 stack();diag();act();loadSessions();
 note('console boot complete — session '+session.slice(0,8));
 </script>
