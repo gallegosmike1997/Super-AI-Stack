@@ -51,6 +51,7 @@ def _reexec_under_uv() -> int | None:
     )
     return completed.returncode
 
+
 # The launcher records what it started here. Process discovery via wmic/ps is
 # best-effort only (wmic is being removed from Windows), so the file is the
 # source of truth and discovery is just a safety net.
