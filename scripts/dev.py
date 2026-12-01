@@ -14,7 +14,9 @@ PIDs so ``stop`` can find them, and waits for ``/health`` on every port.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -24,6 +26,30 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def _reexec_under_uv() -> int | None:
+    """Re-run this launcher inside the project environment when needed.
+
+    Services start as ``sys.executable -m uvicorn ...``, so a bare
+    ``python scripts/dev.py up`` on an interpreter without the project's dev
+    install fails every health check with no visible error. When uvicorn is
+    missing but uv is available, hand off to ``uv run`` which has both.
+    """
+    if importlib.util.find_spec("uvicorn") is not None:
+        return None
+    if os.getenv("SAS_DEV_REEXEC") == "1":
+        return None  # already handed off once; do not loop
+    if shutil.which("uv") is None:
+        return None
+    print("uvicorn not found in this interpreter; re-running under `uv run` ...")
+    env = dict(os.environ, SAS_DEV_REEXEC="1")
+    completed = subprocess.run(  # noqa: S603 - fixed argv, no shell
+        ["uv", "run", "python", str(Path(__file__).resolve()), *sys.argv[1:]],
+        cwd=ROOT,
+        env=env,
+    )
+    return completed.returncode
 
 # The launcher records what it started here. Process discovery via wmic/ps is
 # best-effort only (wmic is being removed from Windows), so the file is the
@@ -313,6 +339,9 @@ def cmd_status() -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    handed_off = _reexec_under_uv()
+    if handed_off is not None:
+        return handed_off
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
     up = sub.add_parser("up", help="start the stack (or the named services)")
