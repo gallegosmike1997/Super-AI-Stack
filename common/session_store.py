@@ -4,9 +4,12 @@ import os
 import sqlite3
 import tempfile
 import threading
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+
+from common.env import env_int
 
 _LOG = logging.getLogger("session_store")
 
@@ -148,3 +151,54 @@ def list_sessions(limit: int = 20) -> list[dict[str, object]]:
 
 def export_session(session_id: str) -> str:
     return json.dumps(history(session_id, 100), indent=2)
+
+
+# Retention: 0 disables either bound. Defaults keep a month of history and at
+# most 100k rows, so a long-lived gateway cannot grow the store without bound.
+RETENTION_DAYS = env_int("SESSION_RETENTION_DAYS", 30, minimum=0)
+MAX_ROWS = env_int("SESSION_MAX_ROWS", 100_000, minimum=0)
+
+# Pruning runs at most once an hour, triggered from request handling; a
+# dedicated background thread would be more machinery than this needs.
+_PRUNE_INTERVAL_S = 3600
+_next_prune = 0.0
+
+
+def prune(max_age_days: int | None = None, max_rows: int | None = None) -> dict[str, int]:
+    """Delete turns older than ``max_age_days``, then keep only the newest ``max_rows``.
+
+    Both bounds default to the configured retention policy; passing 0 disables
+    that bound. Returns the number of rows removed by each pass.
+    """
+    age_days = RETENTION_DAYS if max_age_days is None else max_age_days
+    row_cap = MAX_ROWS if max_rows is None else max_rows
+    removed = {"expired": 0, "excess": 0}
+    with connection() as db:
+        if age_days > 0:
+            cursor = db.execute(
+                "DELETE FROM messages WHERE created_at < datetime('now', ?)",
+                (f"-{age_days} days",),
+            )
+            removed["expired"] = max(0, cursor.rowcount)
+        if row_cap > 0:
+            cursor = db.execute(
+                "DELETE FROM messages WHERE id NOT IN (SELECT id FROM messages ORDER BY id DESC LIMIT ?)",
+                (row_cap,),
+            )
+            removed["excess"] = max(0, cursor.rowcount)
+    return removed
+
+
+def maybe_prune() -> None:
+    """Run ``prune`` at most once per hour; never let it fail a request."""
+    global _next_prune
+    if RETENTION_DAYS <= 0 and MAX_ROWS <= 0:
+        return
+    now = time.monotonic()
+    if now < _next_prune:
+        return
+    _next_prune = now + _PRUNE_INTERVAL_S
+    try:
+        prune()
+    except sqlite3.Error:
+        _LOG.warning("session prune failed", exc_info=True)

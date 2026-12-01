@@ -143,3 +143,31 @@ class TestHealth:
 
         # Sequential would be >= 0.3s; concurrent is a single slow window.
         assert asyncio.run(go()) < 0.6
+
+
+class TestSharedClient:
+    def test_one_client_is_reused_within_a_loop(self):
+        from common.http_client import shared_client
+
+        async def go():
+            first = await shared_client()
+            second = await shared_client()
+            return first is second, first
+
+        same, client = asyncio.run(go())
+        assert same
+        # Leave clean state for the next loop-based test.
+        asyncio.run(client.aclose())
+
+    def test_a_new_loop_gets_a_fresh_client(self):
+        from common import http_client
+        from common.http_client import shared_client
+
+        async def grab():
+            return await shared_client()
+
+        first = asyncio.run(grab())
+        second = asyncio.run(grab())
+        assert first is not second
+        # The stale client must have been closed when the loop changed.
+        assert http_client._CURRENT[1] is second

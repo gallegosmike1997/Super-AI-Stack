@@ -575,3 +575,35 @@ class TestModelManager:
         monkeypatch.setattr(manager, "BIG_MODELS", ("llama3.1",))
         result = asyncio.run(manager.ensure(manager.EnsureRequest(model="phi3:mini")))
         assert result["status"] == "resident"
+
+
+class TestSessionRetention:
+    def test_prune_drops_rows_beyond_the_cap(self, monkeypatch):
+        from common import session_store
+        from common.session_store import append, history, prune
+
+        monkeypatch.setattr(session_store, "MAX_ROWS", 2)
+        for turn in range(5):
+            append("capped", "user", f"turn {turn}")
+        removed = prune(max_age_days=0, max_rows=2)
+        assert removed["excess"] == 3
+        assert history("capped", 10) == ["user: turn 3", "user: turn 4"]
+
+    def test_prune_honours_zero_as_disabled(self):
+        from common.session_store import append, prune
+
+        append("kept", "user", "stay")
+        removed = prune(max_age_days=0, max_rows=0)
+        assert removed == {"expired": 0, "excess": 0}
+
+    def test_maybe_prune_is_throttled_and_never_raises(self, monkeypatch):
+        from common import session_store
+        from common.session_store import append, maybe_prune
+
+        calls = []
+        monkeypatch.setattr(session_store, "prune", lambda: calls.append(1))
+        monkeypatch.setattr(session_store, "_next_prune", 0.0)
+        append("throttled", "user", "hello")
+        maybe_prune()
+        maybe_prune()
+        assert len(calls) == 1

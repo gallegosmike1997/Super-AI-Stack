@@ -208,9 +208,7 @@ class TestHealthEndpoints:
         from gateway import main
 
         def handler(request):
-            return httpx.Response(
-                200, json={"status": "ok", "service": "router", "model": "phi3:mini"}
-            )
+            return httpx.Response(200, json={"status": "ok", "service": "router", "model": "phi3:mini"})
 
         self._patch_client(monkeypatch, handler)
         body = asyncio.run(main.stack())
@@ -367,3 +365,43 @@ class TestSessions:
         result = asyncio.run(main.delete_session("doomed"))
         assert result["deleted"] == 1
         assert history("doomed") == []
+
+
+class TestMemoryProxyValidation:
+    def test_blank_text_is_rejected(self):
+        import pydantic
+
+        from common.schemas import MemoryAddRequest
+
+        with pytest.raises(pydantic.ValidationError):
+            MemoryAddRequest(text="   ")
+
+    def test_oversized_query_is_rejected(self):
+        import pydantic
+
+        from common.schemas import MemorySearchRequest
+
+        with pytest.raises(pydantic.ValidationError):
+            MemorySearchRequest(query="x" * 10_001)
+
+    def test_valid_search_body_is_forwarded(self, monkeypatch):
+        from common.schemas import MemorySearchRequest
+        from gateway import main
+
+        captured = {}
+
+        class FakeResponse:
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return {"results": ["hit"]}
+
+        async def fake_post(self, url, json=None, timeout=None):
+            captured["json"] = json
+            return FakeResponse()
+
+        monkeypatch.setattr(main.httpx.AsyncClient, "post", fake_post)
+        body = asyncio.run(main.memory_search(MemorySearchRequest(query="hello", limit=3)))
+        assert body == {"results": ["hit"]}
+        assert captured["json"] == {"query": "hello", "limit": 3, "min_score": 0.0}

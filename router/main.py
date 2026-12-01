@@ -10,6 +10,7 @@ from fastapi import FastAPI, HTTPException
 
 from common.constants import SERVICE_URLS, SUPPORTED_TASKS, TASK_TO_EXPERT
 from common.env import env_float
+from common.http_client import shared_client
 from common.logging_utils import configure_logging
 from common.model_client import complete
 from common.model_manager import ensure_model
@@ -116,9 +117,11 @@ async def call_phi3_router(message: str, metadata: dict | None = None) -> dict:
     """
     if PHI3_URL:
         try:
-            async with httpx.AsyncClient(timeout=PHI3_TIMEOUT) as client:
-                resp = await client.post(PHI3_URL, json={"prompt": build_router_prompt(message, metadata)})
-                resp.raise_for_status()
+            client = await shared_client()
+            resp = await client.post(
+                PHI3_URL, json={"prompt": build_router_prompt(message, metadata)}, timeout=PHI3_TIMEOUT
+            )
+            resp.raise_for_status()
             body = resp.json()
             text = body.get("reply", body) if isinstance(body, dict) else body
             if isinstance(text, dict):
@@ -188,9 +191,9 @@ async def ensure_expert_model(task_type: str) -> None:
     if not base:
         return
     try:
-        async with httpx.AsyncClient(timeout=3.0) as client:
-            response = await client.get(f"{base}/health")
-            response.raise_for_status()
+        client = await shared_client()
+        response = await client.get(f"{base}/health", timeout=3.0)
+        response.raise_for_status()
         await ensure_model(response.json().get("model"))
     except (httpx.HTTPError, ValueError):
         return
@@ -229,9 +232,9 @@ async def decide_route(req: LLMRequest) -> tuple[str, RouterDecision]:
 async def call_memory(query: str) -> list:
     """Retrieve memory hits; an unreachable store degrades to no context."""
     try:
-        async with httpx.AsyncClient(timeout=MEMORY_TIMEOUT) as client:
-            resp = await client.post(MEMORY_URL, json={"query": query})
-            resp.raise_for_status()
+        client = await shared_client()
+        resp = await client.post(MEMORY_URL, json={"query": query}, timeout=MEMORY_TIMEOUT)
+        resp.raise_for_status()
         results = resp.json().get("results", [])
         return [str(item) for item in results] if isinstance(results, list) else []
     except (httpx.HTTPError, ValueError) as exc:
@@ -240,9 +243,9 @@ async def call_memory(query: str) -> list:
 
 
 async def call_service(url: str, payload: dict) -> dict:
-    async with httpx.AsyncClient(timeout=EXPERT_TIMEOUT) as client:
-        resp = await client.post(url, json=payload)
-        resp.raise_for_status()
+    client = await shared_client()
+    resp = await client.post(url, json=payload, timeout=EXPERT_TIMEOUT)
+    resp.raise_for_status()
     return resp.json()
 
 
@@ -316,7 +319,7 @@ async def health() -> dict[str, str]:
 @app.get("/ready")
 async def ready() -> dict[str, object]:
     """Report whether the router can reach the experts it dispatches to."""
-    async with httpx.AsyncClient(timeout=3.0) as client:
-        response = await client.get(f"{SERVICE_URLS['general']}/health")
-        response.raise_for_status()
+    client = await shared_client()
+    response = await client.get(f"{SERVICE_URLS['general']}/health", timeout=3.0)
+    response.raise_for_status()
     return {"status": "ready", "experts": sorted(SERVICE_ENDPOINTS)}

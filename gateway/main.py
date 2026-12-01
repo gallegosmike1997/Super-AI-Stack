@@ -23,9 +23,10 @@ from common.constants import (
 )
 from common.env import env_float, env_int, env_str
 from common.health import probe_many, probe_many_with_latency
+from common.http_client import shared_client
 from common.logging_utils import configure_logging, new_request_id, request_context
-from common.schemas import LLMRequest, UnifiedResponse
-from common.session_store import append, history
+from common.schemas import LLMRequest, MemoryAddRequest, MemorySearchRequest, UnifiedResponse
+from common.session_store import append, history, maybe_prune, prune
 
 configure_logging("gateway")
 _LOG = logging.getLogger("gateway")
@@ -37,8 +38,22 @@ EXPERT_PORTS = {name: SERVICE_URLS[name] for name in SERVICE_URLS if name != "ro
 # lists a Router layer with its own model, so it has to be probed like the rest.
 MONITORED_PORTS = {name: SERVICE_URLS[name] for name in MONITORED_SERVICES}
 
+
 # Unified API entrypoint for Super AI Stack
-app = FastAPI(title="Super AI Stack Gateway")
+async def _lifespan(_app: FastAPI):
+    """Trim the session store on the way up, then keep serving.
+
+    The messages table only ever grew; with no pruning a long-lived gateway
+    slowed every history read and grew the database without bound.
+    """
+    try:
+        await asyncio.to_thread(prune)
+    except sqlite3.Error:
+        _LOG.warning("session prune failed at startup", exc_info=True)
+    yield
+
+
+app = FastAPI(title="Super AI Stack Gateway", lifespan=_lifespan)
 WEB_INDEX = os.path.join(os.path.dirname(os.path.dirname(__file__)), "web", "index.html")
 IMAGE_ASSETS = os.path.join(os.path.dirname(os.path.dirname(__file__)), "SAS Images")
 if os.path.isdir(IMAGE_ASSETS):
@@ -70,6 +85,20 @@ def system_for(expert: str) -> str:
     return STREAM_SYSTEM.get(expert, STREAM_SYSTEM["general"])
 
 
+async def _timed(frames, start: float):
+    """Wrap an SSE generator so streaming time lands in the latency sample.
+
+    Latencies were previously only recorded by the HTTP middleware, which
+    returns as soon as the StreamingResponse starts - so streamed answers
+    never contributed to p50/p95.
+    """
+    try:
+        async for frame in frames:
+            yield frame
+    finally:
+        LATENCIES.append(time.monotonic() - start)
+
+
 def sse(event: str, payload: dict) -> str:
     """Frame one SSE event. JSON keeps newlines inside a token on a single data line."""
     return f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
@@ -78,9 +107,9 @@ def sse(event: str, payload: dict) -> str:
 async def expert_model(expert: str) -> str | None:
     """Read the live model tag from the expert so UI labels stay truthful."""
     try:
-        async with httpx.AsyncClient(timeout=3.0) as client:
-            response = await client.get(f"{EXPERT_PORTS[expert]}/health")
-            response.raise_for_status()
+        client = await shared_client()
+        response = await client.get(f"{EXPERT_PORTS[expert]}/health", timeout=3.0)
+        response.raise_for_status()
         return response.json().get("model")
     except (httpx.HTTPError, ValueError):
         return None
@@ -97,9 +126,11 @@ async def stream_context(req: LLMRequest) -> list[str]:
             _LOG.warning("session history unavailable for %s", req.session_id, exc_info=True)
     if req.metadata.get("use_memory"):
         try:
-            async with httpx.AsyncClient(timeout=MEMORY_TIMEOUT) as client:
-                response = await client.post(f"{SERVICE_URLS['memory']}/search", json={"query": req.message})
-                response.raise_for_status()
+            client = await shared_client()
+            response = await client.post(
+                f"{SERVICE_URLS['memory']}/search", json={"query": req.message}, timeout=MEMORY_TIMEOUT
+            )
+            response.raise_for_status()
             context.extend(response.json().get("results", []))
         except (httpx.HTTPError, ValueError):
             _LOG.warning("memory recall unavailable", exc_info=True)
@@ -110,9 +141,9 @@ async def resolve_stream_target(req: LLMRequest) -> tuple[str, str, str, str] | 
     """Return (task_type, expert, model, prompt) when the task can be token-streamed."""
     # A cold local model can take a minute to load, so this timeout must be generous;
     # otherwise streaming is skipped and every reply falls back to the buffered path.
-    async with httpx.AsyncClient(timeout=CLASSIFY_TIMEOUT) as client:
-        response = await client.post(CLASSIFY_URL, json=req.model_dump())
-        response.raise_for_status()
+    client = await shared_client()
+    response = await client.post(CLASSIFY_URL, json=req.model_dump(), timeout=CLASSIFY_TIMEOUT)
+    response.raise_for_status()
     body = response.json()
     task_type = body.get("task_type") or body.get("routing", {}).get("task_type", "chat")
     expert = TASK_TO_EXPERT.get(task_type, "general")
@@ -379,9 +410,9 @@ async def chat(req: LLMRequest) -> UnifiedResponse:
         except (OSError, sqlite3.Error):
             _LOG.warning("session history unavailable for %s", req.session_id, exc_info=True)
     try:
-        async with httpx.AsyncClient(timeout=ROUTER_TIMEOUT) as client:
-            response = await client.post(ROUTER_URL, json=req.model_dump())
-            response.raise_for_status()
+        client = await shared_client()
+        response = await client.post(ROUTER_URL, json=req.model_dump(), timeout=ROUTER_TIMEOUT)
+        response.raise_for_status()
         result = UnifiedResponse.model_validate(response.json())
     except httpx.HTTPError as exc:
         METRICS["errors_total"] += 1
@@ -394,6 +425,7 @@ async def chat(req: LLMRequest) -> UnifiedResponse:
     if req.session_id:
         append(req.session_id, "user", req.message)
         append(req.session_id, "assistant", result.response)
+        maybe_prune()
     record_event(
         "route",
         task=result.task_type,
@@ -416,6 +448,7 @@ async def chat_stream(req: LLMRequest) -> StreamingResponse:
         req.session_id = str(uuid4())
     if not req.request_id:
         req.request_id = str(uuid4())
+    started = time.monotonic()
 
     async def events():
         target = None
@@ -439,24 +472,23 @@ async def chat_stream(req: LLMRequest) -> StreamingResponse:
             )
             collected: list[str] = []
             try:
-                async with (
-                    httpx.AsyncClient(timeout=STREAM_TIMEOUT) as client,
-                    client.stream(
-                        "POST",
-                        f"{OLLAMA_URL}/v1/chat/completions",
-                        json={
-                            "model": model,
-                            "messages": [
-                                {"role": "system", "content": system_for(expert)},
-                                {"role": "user", "content": prompt},
-                            ],
-                            "stream": True,
-                            # Uncapped local inference runs to the context limit (~10 min
-                            # on CPU), which looks like a hang to the client.
-                            "max_tokens": env_int("MODEL_MAX_TOKENS", 1024, minimum=1),
-                        },
-                    ) as response,
-                ):
+                client = await shared_client()
+                async with client.stream(
+                    "POST",
+                    f"{OLLAMA_URL}/v1/chat/completions",
+                    json={
+                        "model": model,
+                        "messages": [
+                            {"role": "system", "content": system_for(expert)},
+                            {"role": "user", "content": prompt},
+                        ],
+                        "stream": True,
+                        # Uncapped local inference runs to the context limit (~10 min
+                        # on CPU), which looks like a hang to the client.
+                        "max_tokens": env_int("MODEL_MAX_TOKENS", 1024, minimum=1),
+                    },
+                    timeout=STREAM_TIMEOUT,
+                ) as response:
                     response.raise_for_status()
                     async for line in response.aiter_lines():
                         if not line.startswith("data:"):
@@ -518,7 +550,7 @@ async def chat_stream(req: LLMRequest) -> StreamingResponse:
         yield "data: [DONE]\n\n"
 
     return StreamingResponse(
-        events(),
+        _timed(events(), started),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",
@@ -592,8 +624,8 @@ async def ready() -> dict[str, object]:
     timeout, so a fully-down stack took ~16 s to report.
     """
     all_services = {"router": SERVICE_URLS["router"], **EXPERT_PORTS}
-    async with httpx.AsyncClient(timeout=HEALTH_TIMEOUT) as client:
-        probed = await probe_many(all_services, client, HEALTH_TIMEOUT)
+    client = await shared_client()
+    probed = await probe_many(all_services, client, HEALTH_TIMEOUT)
     dependencies = {name: ("ok" if body.get("status") == "ok" else "unavailable") for name, body in probed.items()}
     if dependencies["router"] != "ok":
         raise HTTPException(status_code=503, detail={"status": "not_ready", "dependencies": dependencies})
@@ -602,8 +634,8 @@ async def ready() -> dict[str, object]:
 
 @app.get("/api/stack")
 async def stack() -> dict[str, object]:
-    async with httpx.AsyncClient(timeout=HEALTH_TIMEOUT) as client:
-        services = await probe_many(MONITORED_PORTS, client, HEALTH_TIMEOUT)
+    client = await shared_client()
+    services = await probe_many(MONITORED_PORTS, client, HEALTH_TIMEOUT)
     return {"catalog": EXPERT_CATALOG, "services": services}
 
 
@@ -615,13 +647,13 @@ async def diagnostics() -> dict[str, object]:
     backend state (resident + installed models), memory size, and agent tools.
     Every probe runs concurrently so one slow peer cannot stall the panel.
     """
-    async with httpx.AsyncClient(timeout=HEALTH_TIMEOUT) as client:
-        services_task = probe_many_with_latency(MONITORED_PORTS, client, HEALTH_TIMEOUT)
-        memory_task = client.get(f"{SERVICE_URLS['memory']}/health", timeout=HEALTH_TIMEOUT)
-        tools_task = client.get(f"{SERVICE_URLS['agent']}/tools", timeout=HEALTH_TIMEOUT)
-        services, memory_response, tools_response = await asyncio.gather(
-            services_task, memory_task, tools_task, return_exceptions=True
-        )
+    client = await shared_client()
+    services_task = probe_many_with_latency(MONITORED_PORTS, client, HEALTH_TIMEOUT)
+    memory_task = client.get(f"{SERVICE_URLS['memory']}/health", timeout=HEALTH_TIMEOUT)
+    tools_task = client.get(f"{SERVICE_URLS['agent']}/tools", timeout=HEALTH_TIMEOUT)
+    services, memory_response, tools_response = await asyncio.gather(
+        services_task, memory_task, tools_task, return_exceptions=True
+    )
 
     return {
         "metrics": dict(METRICS),
@@ -638,15 +670,15 @@ async def diagnostics() -> dict[str, object]:
 async def _backend_state() -> dict[str, object]:
     """Resident + installed models from the inference backend."""
     try:
-        async with httpx.AsyncClient(timeout=BACKEND_TIMEOUT) as client:
-            resident, installed = await asyncio.gather(
-                client.get(f"{OLLAMA_URL}/api/ps"),
-                client.get(f"{OLLAMA_URL}/api/tags"),
-            )
-            resident.raise_for_status()
-            installed.raise_for_status()
-            resident_body = resident.json()
-            installed_body = installed.json()
+        client = await shared_client()
+        resident, installed = await asyncio.gather(
+            client.get(f"{OLLAMA_URL}/api/ps", timeout=BACKEND_TIMEOUT),
+            client.get(f"{OLLAMA_URL}/api/tags", timeout=BACKEND_TIMEOUT),
+        )
+        resident.raise_for_status()
+        installed.raise_for_status()
+        resident_body = resident.json()
+        installed_body = installed.json()
         return {
             "url": OLLAMA_URL,
             "reachable": True,
@@ -686,46 +718,44 @@ def _tools_from(response: object) -> list[object]:
 
 
 @app.post("/api/memory/add")
-async def memory_add(payload: dict) -> dict:
-    if not str(payload.get("text", "")).strip():
-        raise HTTPException(status_code=400, detail="text is required")
+async def memory_add(payload: MemoryAddRequest) -> dict:
     try:
-        async with httpx.AsyncClient(timeout=MEMORY_TIMEOUT) as client:
-            response = await client.post(f"{SERVICE_URLS['memory']}/add", json=payload)
-            response.raise_for_status()
-            body = response.json()
-        record_event("memory.write", chars=len(str(payload.get("text", ""))), detail=body.get("status", "ok"))
-        return body
+        client = await shared_client()
+        response = await client.post(f"{SERVICE_URLS['memory']}/add", json=payload.model_dump(), timeout=MEMORY_TIMEOUT)
+        response.raise_for_status()
+        body = response.json()
     except httpx.HTTPError as exc:
         raise HTTPException(status_code=503, detail="Memory service unavailable") from exc
     except ValueError as exc:
         raise HTTPException(status_code=502, detail="Memory service returned an invalid response") from exc
+    record_event("memory.write", chars=len(payload.text), detail=body.get("status", "ok"))
+    return body
 
 
 @app.post("/api/memory/search")
-async def memory_search(payload: dict) -> dict:
+async def memory_search(payload: MemorySearchRequest) -> dict:
     """Proxy a vector-store query so the console can probe FAISS directly."""
-    if not str(payload.get("query", "")).strip():
-        raise HTTPException(status_code=400, detail="query is required")
     try:
-        async with httpx.AsyncClient(timeout=MEMORY_TIMEOUT) as client:
-            response = await client.post(f"{SERVICE_URLS['memory']}/search", json=payload)
-            response.raise_for_status()
-            body = response.json()
-        record_event("memory.recall", hits=len(body.get("results", [])))
-        return body
+        client = await shared_client()
+        response = await client.post(
+            f"{SERVICE_URLS['memory']}/search", json=payload.model_dump(), timeout=MEMORY_TIMEOUT
+        )
+        response.raise_for_status()
+        body = response.json()
     except httpx.HTTPError as exc:
         raise HTTPException(status_code=503, detail="Memory service unavailable") from exc
     except ValueError as exc:
         raise HTTPException(status_code=502, detail="Memory service returned an invalid response") from exc
+    record_event("memory.recall", hits=len(body.get("results", [])))
+    return body
 
 
 @app.get("/api/activity")
 async def activity() -> dict[str, object]:
     """Live event feed + derived system alerts (all computed from real state)."""
     gw = gateway_stats()
-    async with httpx.AsyncClient(timeout=HEALTH_TIMEOUT) as client:
-        probed = await probe_many(MONITORED_PORTS, client, HEALTH_TIMEOUT)
+    client = await shared_client()
+    probed = await probe_many(MONITORED_PORTS, client, HEALTH_TIMEOUT)
     diag_services = {name: ("ok" if body.get("status") == "ok" else "down") for name, body in probed.items()}
 
     alerts: list[dict[str, str]] = []
