@@ -36,6 +36,7 @@ super-ai-stack = "super_ai_stack:main"
 dev = [
     "pytest>=8.4.0",
     "pytest-asyncio>=0.24.0",
+    "pytest-cov>=6.0.0",
     "ruff>=0.6.0",
 ]
 
@@ -48,6 +49,23 @@ minversion = "8.0"
 testpaths = ["tests"]
 addopts = "-ra --strict-markers"
 filterwarnings = ["error::DeprecationWarning:super_ai_stack.*"]
+
+[tool.coverage.run]
+# The deployable services plus everything they share.
+source = [
+    "common",
+    "gateway",
+    "router",
+    "agent",
+    "memory",
+    "model_manager",
+    "speech",
+    "image_gen",
+    "vision",
+    "llm_general",
+    "llm_coding",
+    "llm_reasoning",
+]
 
 [tool.ruff]
 line-length = 120
