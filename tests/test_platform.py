@@ -260,8 +260,11 @@ def test_session_store_prefers_the_configured_path(tmp_path, monkeypatch) -> Non
     monkeypatch.setattr(session_store, "DB_PATH", tmp_path / "sessions.db")
     session_store.append("configured", "user", "x")
     assert (tmp_path / "sessions.db").exists()
-    # export_session renders the stored turns as JSON text.
-    assert "user: x" in session_store.export_session("configured")
+    # export_session renders the stored turns as markdown.
+    exported = session_store.export_session("configured")
+    assert "# Session configured" in exported
+    assert "**User**" in exported
+    assert "x" in exported
 
 
 def test_complete_sends_a_token_cap(monkeypatch) -> None:

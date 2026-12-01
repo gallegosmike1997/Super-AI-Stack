@@ -405,3 +405,29 @@ class TestMemoryProxyValidation:
         body = asyncio.run(main.memory_search(MemorySearchRequest(query="hello", limit=3)))
         assert body == {"results": ["hit"]}
         assert captured["json"] == {"query": "hello", "limit": 3, "min_score": 0.0}
+
+
+class TestSessionExport:
+    def test_export_returns_markdown_for_a_known_session(self):
+        from common.session_store import append
+        from gateway import main
+
+        append("exportable", "user", "hello there")
+        append("exportable", "assistant", "hi")
+        response = asyncio.run(main.export_session("exportable"))
+        body = response.body if isinstance(response.body, bytes) else str(response.body).encode()
+        text = body.decode()
+        assert "# Session exportable" in text
+        assert "**User**" in text
+        assert "**Assistant**" in text
+        assert "text/markdown" in response.media_type
+
+    def test_export_of_an_unknown_session_is_404(self):
+        import pytest
+        from fastapi import HTTPException
+
+        from gateway import main
+
+        with pytest.raises(HTTPException) as excinfo:
+            asyncio.run(main.export_session("never-existed"))
+        assert excinfo.value.status_code == 404

@@ -1,4 +1,3 @@
-import json
 import logging
 import os
 import sqlite3
@@ -7,6 +6,7 @@ import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 
 from common.env import env_int
@@ -150,7 +150,24 @@ def list_sessions(limit: int = 20) -> list[dict[str, object]]:
 
 
 def export_session(session_id: str) -> str:
-    return json.dumps(history(session_id, 100), indent=2)
+    """Render a conversation as markdown for download from the console."""
+    with connection() as db:
+        rows = db.execute(
+            "SELECT role, content, created_at FROM messages WHERE session_id = ? ORDER BY id",
+            (session_id,),
+        ).fetchall()
+    lines = [
+        f"# Session {session_id}",
+        f"_Exported {datetime.now(UTC):%Y-%m-%d %H:%M UTC}_",
+        "",
+    ]
+    for role, content, created_at in rows:
+        speaker = "User" if role == "user" else role.replace("_", " ").title()
+        lines.append(f"**{speaker}** · {created_at}")
+        lines.append("")
+        lines.append(str(content))
+        lines.append("")
+    return "\n".join(lines)
 
 
 # Retention: 0 disables either bound. Defaults keep a month of history and at

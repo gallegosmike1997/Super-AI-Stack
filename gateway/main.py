@@ -137,8 +137,8 @@ async def stream_context(req: LLMRequest) -> list[str]:
     return list(dict.fromkeys(item for item in context if item))
 
 
-async def resolve_stream_target(req: LLMRequest) -> tuple[str, str, str, str] | None:
-    """Return (task_type, expert, model, prompt) when the task can be token-streamed."""
+async def resolve_stream_target(req: LLMRequest) -> tuple[str, str, str, str, float | None] | None:
+    """Return (task_type, expert, model, prompt, confidence) when the task can be streamed."""
     # A cold local model can take a minute to load, so this timeout must be generous;
     # otherwise streaming is skipped and every reply falls back to the buffered path.
     client = await shared_client()
@@ -146,6 +146,7 @@ async def resolve_stream_target(req: LLMRequest) -> tuple[str, str, str, str] | 
     response.raise_for_status()
     body = response.json()
     task_type = body.get("task_type") or body.get("routing", {}).get("task_type", "chat")
+    confidence = body.get("routing", {}).get("confidence")
     expert = TASK_TO_EXPERT.get(task_type, "general")
     if expert not in STREAM_EXPERTS:
         return None
@@ -154,7 +155,7 @@ async def resolve_stream_target(req: LLMRequest) -> tuple[str, str, str, str] | 
     if context:
         prompt += "\n\nRelevant memory:\n" + "\n".join(f"- {item}" for item in context)
     model = await expert_model(expert) or STREAM_MODELS[expert]
-    return task_type, expert, model, prompt
+    return task_type, expert, model, prompt, confidence if isinstance(confidence, (int, float)) else None
 
 
 API_KEY = env_str("SUPER_AI_API_KEY")
@@ -459,17 +460,17 @@ async def chat_stream(req: LLMRequest) -> StreamingResponse:
             target = None
 
         if target is not None:
-            task_type, expert, model, prompt = target
-            yield sse(
-                "meta",
-                {
-                    "task_type": task_type,
-                    "expert": expert,
-                    "model": model,
-                    "source": "router",
-                    "request_id": req.request_id,
-                },
-            )
+            task_type, expert, model, prompt, confidence = target
+            meta: dict[str, object] = {
+                "task_type": task_type,
+                "expert": expert,
+                "model": model,
+                "source": "router",
+                "request_id": req.request_id,
+            }
+            if confidence is not None:
+                meta["confidence"] = round(confidence, 2)
+            yield sse("meta", meta)
             collected: list[str] = []
             try:
                 client = await shared_client()
@@ -579,6 +580,25 @@ async def delete_session(session_id: str) -> dict[str, object]:
     from common.session_store import clear
 
     return {"session_id": session_id, "deleted": clear(session_id)}
+
+
+@app.get("/sessions/{session_id}/export")
+async def export_session(session_id: str) -> Response:
+    """Download a conversation as markdown.
+
+    An unknown or empty session is a 404, not an empty file, so a mistyped id
+    does not look like a successful export.
+    """
+    from common.session_store import export_session as render_markdown
+
+    markdown = render_markdown(session_id)
+    if len(markdown.strip().splitlines()) <= 3:  # header + timestamp + blank only
+        raise HTTPException(status_code=404, detail="Session not found or empty")
+    return Response(
+        markdown,
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="sas-session-{session_id[:8]}.md"'},
+    )
 
 
 @app.get("/health")
