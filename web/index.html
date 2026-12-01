@@ -212,6 +212,12 @@ button.act:disabled{opacity:.5;cursor:not-allowed;filter:none}
 .badge.live{border-color:var(--green);color:#B6FFE2}
 .code{background:#050A18;border:1px solid var(--line);border-radius:8px;padding:10px;
   margin:8px 0;overflow:auto;white-space:pre;font:12px ui-monospace,monospace;color:#C9E8FF}
+.codewrap{position:relative}
+.copybtn{position:absolute;top:6px;right:6px;z-index:2;background:rgba(11,18,32,.9);
+  border:1px solid var(--line2);border-radius:6px;color:var(--muted);cursor:pointer;
+  font:600 9px ui-monospace,monospace;letter-spacing:.1em;padding:3px 8px}
+.copybtn:hover{color:var(--cyan);border-color:var(--cyan)}
+.codewrap .code{margin:8px 0;padding-top:26px}
 .cursor{display:inline-block;width:7px;height:14px;background:var(--cyan);margin-left:2px;
   vertical-align:-2px;animation:blink 1s steps(2,start) infinite}
 @keyframes blink{to{visibility:hidden}}
@@ -440,7 +446,13 @@ button.act:disabled{opacity:.5;cursor:not-allowed;filter:none}
       <div id="gen" class="dimtxt">Images produced by the image expert appear here.</div>
     </div>
     <div class="glass panel">
-      <h3>Session</h3><div id="sess" class="dimtxt">Send a chat message to open a session trace.</div>
+      <h3>Session <span class="r mono" id="sessid"></span></h3>
+      <div id="sess" class="dimtxt">Send a chat message to open a session trace.</div>
+      <div style="display:flex;gap:8px;margin-top:10px">
+        <button class="act" id="newsession" type="button">NEW SESSION</button>
+      </div>
+      <h3 style="margin-top:12px">Recent Sessions</h3>
+      <div id="sesslist" class="dimtxt">loading…</div>
     </div>
   </div>
 </section>
@@ -715,11 +727,37 @@ button.act:disabled{opacity:.5;cursor:not-allowed;filter:none}
 
 </div><script>
 const $=s=>document.querySelector(s);
-const thread=$('#thread'),log=$('#log'),route=$('#route'),session=crypto.randomUUID();
+const thread=$('#thread'),log=$('#log'),route=$('#route');
+// The session id survives reloads so a conversation is not lost every refresh.
+let session=localStorage.getItem('sas-session');
+if(!session){session=crypto.randomUUID();localStorage.setItem('sas-session',session)}
 const key=()=>($('#apikey').value||'').trim();
 const hdr=()=>key()?{'content-type':'application/json','x-api-key':key()}:{'content-type':'application/json'};
 const esc=t=>String(t).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
-function md(t){const out=[];String(t).split('```').forEach((b,i)=>{if(i%2)out.push('<pre class="code">'+esc(b.replace(/^[a-zA-Z0-9_+.-]*\n/,''))+'</pre>');else out.push(esc(b).replace(/`([^`]+)`/g,'<code>$1</code>').replace(/\n/g,'<br>'))});return out.join('')}
+function inline(t){return esc(t)
+  .replace(/`([^`]+)`/g,'<code>$1</code>')
+  .replace(/\*\*([^*]+)\*\*/g,'<b>$1</b>')
+  .replace(/(^|[^*\w])\*([^*\n]+)\*(?!\w)/g,'$1<i>$2</i>')}
+function blocks(t){
+  // Line-based pass over one non-code chunk: headings, lists, paragraphs.
+  const out=[];let list=null;
+  const closeList=()=>{if(list){out.push('</'+list+'>');list=null}};
+  String(t).split('\n').forEach(line=>{
+    const h=line.match(/^(#{1,4})\s+(.*)/);
+    const ul=line.match(/^\s*[-*]\s+(.*)/);
+    const ol=line.match(/^\s*\d+[.)]\s+(.*)/);
+    if(h){closeList();out.push('<div style="font-family:\'Exo 2\',sans-serif;font-weight:700;letter-spacing:.06em;margin:6px 0 2px">'+inline(h[2])+'</div>')}
+    else if(ul){if(list!=='ul'){closeList();out.push('<ul style="margin:4px 0;padding-left:20px">');list='ul'}out.push('<li>'+inline(ul[1])+'</li>')}
+    else if(ol){if(list!=='ol'){closeList();out.push('<ol style="margin:4px 0;padding-left:20px">');list='ol'}out.push('<li>'+inline(ol[1])+'</li>')}
+    else{closeList();if(line.trim())out.push(inline(line));else out.push('<br>')}
+  });
+  closeList();
+  return out.join('');
+}
+function md(t){const out=[];String(t).split('```').forEach((b,i)=>{
+  if(i%2)out.push('<div class="codewrap"><button class="copybtn" type="button">COPY</button><pre class="code">'+esc(b.replace(/^[a-zA-Z0-9_+.-]*\n/,''))+'</pre></div>');
+  else out.push(blocks(b));
+});return out.join('')}
 const say=(t,c)=>{const d=document.createElement('div');d.className='msg '+(c==='u'?'u':c==='e'?'err':'a');if(c==='a'&&t)d.innerHTML=md(t);else d.textContent=t;thread.append(d);d.scrollIntoView({block:'nearest',behavior:'smooth'});return d};
 const paint=(el,t,live)=>{el.innerHTML=md(t)+(live?'<span class="cursor"></span>':'')};
 function badge(el,text,live){let b=el.querySelector('.badge');if(!b){b=document.createElement('span');b.className='badge';el.prepend(b)}b.textContent=text;b.classList.toggle('live',!!live)}
@@ -727,7 +765,12 @@ const note=t=>{log.innerHTML+='<br>'+new Date().toLocaleTimeString()+' '+t};
 async function sse(res,onFrame){const rd=res.body.getReader(),dc=new TextDecoder();let buf='';for(;;){const {value,done}=await rd.read();if(done)break;buf+=dc.decode(value,{stream:true});let cut;while((cut=buf.indexOf('\n\n'))>=0){const raw=buf.slice(0,cut);buf=buf.slice(cut+2);let ev='message';const data=[];raw.split('\n').forEach(line=>{if(line.startsWith('event:'))ev=line.slice(6).trim();else if(line.startsWith('data:'))data.push(line.slice(5).replace(/^ /,''))});if(data.length)onFrame(ev,data.join('\n'))}}}
 const read=f=>new Promise(r=>{if(!f)return r(null);const x=new FileReader();x.onload=()=>r({kind:f.type.startsWith('image/')?'image':'audio',content_type:f.type,uri:x.result});x.readAsDataURL(f)});
 const pill=s=>'<span class="pill '+(s==='ok'?'':'off')+'">'+esc(s)+'</span>';
-document.querySelectorAll('#tabs button').forEach(b=>b.onclick=()=>{document.querySelectorAll('#tabs button').forEach(x=>x.classList.remove('on'));b.classList.add('on');['dashboard','stack','models','memory','activity','concept'].forEach(v=>$('#view-'+v).hidden=v!==b.dataset.view);note('view='+b.dataset.view)});
+let currentView='dashboard';
+document.querySelectorAll('#tabs button').forEach(b=>b.onclick=()=>{document.querySelectorAll('#tabs button').forEach(x=>x.classList.remove('on'));b.classList.add('on');['dashboard','stack','models','memory','activity','concept'].forEach(v=>$('#view-'+v).hidden=v!==b.dataset.view);currentView=b.dataset.view;note('view='+b.dataset.view);
+  // A view is fetched when it becomes visible instead of polling it forever.
+  if(currentView==='activity')act();
+  if(currentView==='dashboard'||currentView==='stack'){stack();diag()}
+});
 async function api(path,opts){const r=await fetch(path,Object.assign({headers:key()?{'x-api-key':key()}:{}},opts||{}));if(!r.ok)throw new Error(path+' '+r.status);return r.json()}
 function stateOf(svc){if(!svc||svc.status!=='ok')return {cls:'off',txt:'down'};return svc.backend==='configured'?{cls:'',txt:'live'}:{cls:'warn',txt:'stub'}}
 </script>
@@ -1026,6 +1069,7 @@ $('#chat').addEventListener('submit',async e=>{
     }
     const s=await fetch('/sessions/'+session,{headers:key()?{'x-api-key':key()}:{}}).then(r=>r.json()).catch(()=>null);
     if(s){const t=s.messages.slice(-8).join('\n');$('#sess').textContent=t;$('#sess2').textContent=t}
+    loadSessions();
   }catch(err){
     a.className='msg err';
     a.textContent='Stack unavailable: '+((err&&err.message)||'start gateway + router + experts.');
@@ -1059,8 +1103,66 @@ $('#bellbtn').onclick=()=>{
   document.querySelector('#tabs button[data-view="activity"]').click();
   note('opened system alerts');
 };
-setInterval(()=>{stack();diag()},15000);
-setInterval(act,20000);
+// Polling pauses entirely while the tab is hidden, and the activity feed is
+// only polled while the Activity view is open (it is refreshed on tab switch).
+setInterval(()=>{if(document.hidden)return;stack();diag()},15000);
+setInterval(()=>{if(document.hidden||currentView!=='activity')return;act()},20000);
+// Clipboard for code-block COPY buttons, plus session OPEN/DEL actions.
+document.addEventListener('click',e=>{
+  const btn=e.target.closest('.copybtn');
+  if(!btn)return;
+  if(btn.dataset.resume){resumeSession(btn.dataset.resume);return}
+  if(btn.dataset.del){deleteSession(btn.dataset.del);return}
+  const pre=btn.parentElement.querySelector('pre');
+  if(!pre)return;
+  navigator.clipboard.writeText(pre.textContent).then(()=>{btn.textContent='COPIED';setTimeout(()=>{btn.textContent='COPY'},1200)}).catch(()=>{btn.textContent='BLOCKED'});
+});
+async function loadSessions(){
+  const el=$('#sesslist');if(!el)return;
+  try{
+    const j=await api('/sessions?limit=8');
+    const rows=(j.sessions||[]).map(s=>{
+      const cur=s.session_id===session;
+      return '<div class="rowline"><span class="k" style="max-width:52%;overflow:hidden;text-overflow:ellipsis">'+esc(s.session_id.slice(0,8))+' · '+s.turns+' turns</span>'+
+        '<span>'+(cur?'<span class="pill">CURRENT</span> ':'')+
+        '<button class="copybtn" style="position:static" data-resume="'+esc(s.session_id)+'" type="button">OPEN</button> '+
+        '<button class="copybtn" style="position:static" data-del="'+esc(s.session_id)+'" type="button">DEL</button></span></div>';
+    }).join('');
+    el.innerHTML=rows||'No saved sessions yet.';
+    const sid=$('#sessid');if(sid)sid.textContent=session.slice(0,8);
+  }catch(e){el.textContent='Session list unavailable.'}
+}
+async function resumeSession(id){
+  session=id;localStorage.setItem('sas-session',id);
+  thread.innerHTML='';
+  say('Resumed session '+id.slice(0,8)+'.','a');
+  try{
+    const j=await fetch('/sessions/'+id,{headers:key()?{'x-api-key':key()}:{}}).then(r=>r.json());
+    (j.messages||[]).forEach(m=>{
+      const sep=m.indexOf(': ');
+      const role=sep>0?m.slice(0,sep):'';
+      const text=sep>0?m.slice(sep+2):m;
+      if(role==='user')say(text,'u');
+      else if(role==='assistant')say(text,'a');
+      else say(m,'a');
+    });
+  }catch(e){note('history load failed: '+e.message)}
+  loadSessions();
+}
+async function deleteSession(id){
+  try{await api('/sessions/'+id,{method:'DELETE'});note('deleted session '+id.slice(0,8))}
+  catch(e){note('delete failed: '+e.message)}
+  if(id===session){session=crypto.randomUUID();localStorage.setItem('sas-session',session);thread.innerHTML='';say('Session cleared.','a')}
+  loadSessions();
+}
+$('#newsession').onclick=()=>{
+  session=crypto.randomUUID();localStorage.setItem('sas-session',session);
+  thread.innerHTML='';
+  say('New session '+session.slice(0,8)+' started.','a');
+  const sid=$('#sessid');if(sid)sid.textContent=session.slice(0,8);
+  loadSessions();note('new session '+session.slice(0,8));
+};
+stack();diag();act();loadSessions();
 note('console boot complete — session '+session.slice(0,8));
 </script>
 </body>
